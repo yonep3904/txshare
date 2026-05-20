@@ -4,6 +4,7 @@ use std::fs;
 use crate::config::{self, Config};
 use crate::git::GitRepo;
 use crate::meta::{item_file_path, item_key, Meta};
+use crate::spinner::Spinner;
 
 pub fn run(name: String, debug: bool) -> Result<()> {
     let _config = Config::load()?;
@@ -11,8 +12,11 @@ pub fn run(name: String, debug: bool) -> Result<()> {
 
     let repo = GitRepo::new(&repo_dir, debug);
 
-    eprintln!("リモートリポジトリと同期しています...");
-    repo.pull()?;
+    {
+        let s = Spinner::new_if("リモートから取得中...", !debug);
+        repo.pull()?;
+        s.done("");
+    }
 
     let key = item_key(Some(&name));
     let abs_path = repo_dir.join(item_file_path(Some(&name)));
@@ -32,8 +36,11 @@ pub fn run(name: String, debug: bool) -> Result<()> {
     repo.add_all()?;
     repo.commit(&format!("remove: delete {}", key))?;
 
-    eprintln!("リモートリポジトリにプッシュしています...");
-    repo.push()?;
+    {
+        let s = Spinner::new_if("リモートへプッシュ中...", !debug);
+        repo.push()?;
+        s.done("");
+    }
 
     eprintln!("テキスト '{}' を削除しました。", name);
     Ok(())

@@ -3,6 +3,7 @@ mod commands;
 mod config;
 mod git;
 mod meta;
+mod spinner;
 
 use anyhow::Result;
 use clap::Parser;

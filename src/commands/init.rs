@@ -5,7 +5,8 @@ use std::path::Path;
 
 use crate::config::{self, Config};
 use crate::git::GitRepo;
-use crate::meta::{Meta, DEFAULT_ITEM_FILE, ITEMS_DIR, META_FILE};
+use crate::meta::{Meta, DEFAULT_ITEM_FILE, DEFAULT_ITEM_KEY, ITEMS_DIR, META_FILE};
+use crate::spinner::Spinner;
 
 pub fn run(repo_url: Option<String>, format_force: bool, debug: bool) -> Result<()> {
     let repo_url = match repo_url {
@@ -26,20 +27,25 @@ pub fn run(repo_url: Option<String>, format_force: bool, debug: bool) -> Result<
     if repo_dir.exists() {
         eprintln!("既存のローカルリポジトリを確認しています: {}", repo_dir.display());
         let repo = GitRepo::new(&repo_dir, debug);
-        verify_or_format(&repo_dir, &repo, format_force, &repo_url, debug)?;
+        verify_or_format(&repo_dir, &repo, format_force, debug)?;
     } else {
         eprintln!("リポジトリをクローンしています: {}", repo_url);
+        let spinner = Spinner::new_if("クローン中...", !debug);
         match GitRepo::clone(&repo_url, &repo_dir, debug) {
             Ok(repo) => {
-                eprintln!("クローン完了: {}", repo_dir.display());
-                verify_or_format(&repo_dir, &repo, format_force, &repo_url, debug)?;
+                spinner.done("クローン完了");
+                verify_or_format(&repo_dir, &repo, format_force, debug)?;
             }
             Err(e) => {
-                // clone失敗 → ローカルで初期化
+                drop(spinner);
                 eprintln!("クローン失敗 ({}). ローカルリポジトリを初期化します。", e);
                 let repo = GitRepo::init(&repo_dir, debug)?;
                 repo.set_remote(&repo_url)?;
-                format_repo(&repo_dir, &repo)?;
+                {
+                    let s = Spinner::new_if("リポジトリを初期化中...", !debug);
+                    format_repo(&repo_dir, &repo)?;
+                    s.done("初期化完了");
+                }
                 eprintln!("ローカルリポジトリを初期化しました: {}", repo_dir.display());
             }
         }
@@ -58,11 +64,13 @@ fn prompt_repo_url() -> Result<String> {
     Ok(line.trim().to_string())
 }
 
-fn verify_or_format(repo_dir: &Path, repo: &GitRepo, force: bool, _repo_url: &str, _debug: bool) -> Result<()> {
+fn verify_or_format(repo_dir: &Path, repo: &GitRepo, force: bool, debug: bool) -> Result<()> {
     if needs_format(repo_dir) {
         if force {
             eprintln!("リポジトリ構成が不適切です。フォーマットを実行します。");
+            let s = Spinner::new_if("リポジトリを初期化中...", !debug);
             format_repo(repo_dir, repo)?;
+            s.done("初期化完了");
         } else {
             print!("リポジトリ構成が不適切です。フォーマットを実行しますか？ [y/N]: ");
             io::stdout().flush()?;
@@ -70,7 +78,9 @@ fn verify_or_format(repo_dir: &Path, repo: &GitRepo, force: bool, _repo_url: &st
             let mut line = String::new();
             stdin.lock().read_line(&mut line)?;
             if line.trim().eq_ignore_ascii_case("y") {
+                let s = Spinner::new_if("リポジトリを初期化中...", !debug);
                 format_repo(repo_dir, repo)?;
+                s.done("初期化完了");
             } else {
                 eprintln!("フォーマットをスキップしました。");
             }
@@ -82,18 +92,35 @@ fn verify_or_format(repo_dir: &Path, repo: &GitRepo, force: bool, _repo_url: &st
 }
 
 fn needs_format(repo_dir: &Path) -> bool {
+    // meta.json が存在し、有効なJSONであることを確認
     let meta_path = repo_dir.join(META_FILE);
     if !meta_path.exists() {
         return true;
     }
-    // meta.jsonが読み込めるか確認
-    Meta::load(repo_dir).is_err()
+    if Meta::load(repo_dir).is_err() {
+        return true;
+    }
+    // items/ ディレクトリが存在することを確認
+    if !repo_dir.join(ITEMS_DIR).exists() {
+        return true;
+    }
+    // _default.txt が存在することを確認
+    if !repo_dir.join(DEFAULT_ITEM_FILE).exists() {
+        return true;
+    }
+    false
 }
 
 fn format_repo(repo_dir: &Path, repo: &GitRepo) -> Result<()> {
     // items/ ディレクトリを作成
     let items_dir = repo_dir.join(ITEMS_DIR);
     fs::create_dir_all(&items_dir)?;
+
+    // _default.txt を作成（存在しない場合）
+    let default_path = repo_dir.join(DEFAULT_ITEM_FILE);
+    if !default_path.exists() {
+        fs::write(&default_path, "")?;
+    }
 
     // 既存のファイルからmeta.jsonを再構築
     let meta = rebuild_meta(repo_dir)?;
@@ -103,7 +130,7 @@ fn format_repo(repo_dir: &Path, repo: &GitRepo) -> Result<()> {
     repo.commit("init: initialize repository structure")?;
 
     if repo.has_remote() {
-        let _ = repo.push(); // push失敗は無視 (リモートが空の場合など)
+        let _ = repo.push();
     }
 
     Ok(())
@@ -116,21 +143,23 @@ fn rebuild_meta(repo_dir: &Path) -> Result<Meta> {
 
     let mut items = HashMap::new();
 
-    // _default.txt を確認
+    // _default.txt を確認（空でない場合のみ追加）
     let default_path = repo_dir.join(DEFAULT_ITEM_FILE);
     if default_path.exists() {
         let content = fs::read_to_string(&default_path)?;
-        let size = content.len() as u64;
-        let preview = make_preview(&content);
-        items.insert(
-            crate::meta::DEFAULT_ITEM_KEY.to_string(),
-            MetaItem {
-                path: DEFAULT_ITEM_FILE.to_string(),
-                updated_at: Local::now(),
-                size,
-                preview,
-            },
-        );
+        if !content.is_empty() {
+            let size = content.len() as u64;
+            let preview = make_preview(&content);
+            items.insert(
+                DEFAULT_ITEM_KEY.to_string(),
+                MetaItem {
+                    path: DEFAULT_ITEM_FILE.to_string(),
+                    updated_at: Local::now(),
+                    size,
+                    preview,
+                },
+            );
+        }
     }
 
     // items/ ディレクトリのファイルを確認
@@ -149,6 +178,9 @@ fn rebuild_meta(repo_dir: &Path) -> Result<Meta> {
                     continue;
                 }
                 let content = fs::read_to_string(&path)?;
+                if content.is_empty() {
+                    continue;
+                }
                 let size = content.len() as u64;
                 let preview = make_preview(&content);
                 let rel_path = format!("{}/{}.txt", ITEMS_DIR, name);

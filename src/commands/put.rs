@@ -5,6 +5,7 @@ use std::io::{self, Read};
 use crate::config::{self, Config};
 use crate::git::GitRepo;
 use crate::meta::{item_file_path, item_file_path_str, item_key, Meta};
+use crate::spinner::Spinner;
 
 pub fn run(name: Option<String>, debug: bool) -> Result<()> {
     let _config = Config::load()?;
@@ -19,16 +20,17 @@ pub fn run(name: Option<String>, debug: bool) -> Result<()> {
 
     let repo = GitRepo::new(&repo_dir, debug);
 
-    // pull で同期
-    eprintln!("リモートリポジトリと同期しています...");
-    repo.pull()?;
+    {
+        let s = Spinner::new_if("リモートから取得中...", !debug);
+        repo.pull()?;
+        s.done("");
+    }
 
     let name_ref = name.as_deref();
     let key = item_key(name_ref);
     let rel_path = item_file_path(name_ref);
     let abs_path = repo_dir.join(&rel_path);
 
-    // items/ ディレクトリを作成
     if let Some(parent) = abs_path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -47,8 +49,11 @@ pub fn run(name: Option<String>, debug: bool) -> Result<()> {
     };
     repo.commit(&commit_msg)?;
 
-    eprintln!("リモートリポジトリにプッシュしています...");
-    repo.push()?;
+    {
+        let s = Spinner::new_if("リモートへプッシュ中...", !debug);
+        repo.push()?;
+        s.done("");
+    }
 
     if let Some(n) = &name {
         eprintln!("テキスト '{}' を共有しました。", n);

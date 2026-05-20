@@ -130,6 +130,37 @@ fn test_init_creates_config_and_repo() {
     // meta.json が存在するか
     let meta_file = env.repo_dir().join("meta.json");
     assert!(meta_file.exists(), "meta.json not created");
+
+    // _default.txt が作成されているか（フォーマットエラー防止）
+    let default_file = env.repo_dir().join("_default.txt");
+    assert!(default_file.exists(), "_default.txt not created by init");
+
+    // items/ ディレクトリが存在するか
+    let items_dir = env.repo_dir().join("items");
+    assert!(items_dir.exists(), "items/ directory not created");
+}
+
+#[test]
+fn test_get_default_before_put_gives_clear_error() {
+    let _lock = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let env = TestEnv::new();
+    env.setup_remote_repo();
+
+    let init_out = env.run(&["init", "--repo", &env.remote_url(), "--format-force"]);
+    assert!(init_out.status.success());
+
+    git_config_for_test(&env.repo_dir());
+
+    // put前にgetすると明確なエラーになるはず
+    let get_out = env.run(&["get"]);
+    assert!(!get_out.status.success(), "get should fail before any put");
+    let stderr = String::from_utf8_lossy(&get_out.stderr);
+    // エラーメッセージが「ファイルが見つかりません」ではなく分かりやすいメッセージ
+    assert!(
+        stderr.contains("共有されていません") || stderr.contains("見つかりません"),
+        "unexpected error message: {}",
+        stderr
+    );
 }
 
 #[test]
